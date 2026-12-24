@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -16,10 +17,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
-import android.net.http.SslError;
 import android.webkit.CookieManager;
-import android.webkit.SslErrorHandler;
 import android.webkit.CookieSyncManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -48,6 +48,13 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -92,7 +99,7 @@ public class MainActivity extends AppCompatActivity {
         swipeRefresh.setProgressBackgroundColorSchemeResource(R.color.bg_card);
         swipeRefresh.setOnRefreshListener(() -> {
             errorView.setVisibility(View.GONE);
-            webView.reload();
+            if (webView != null) webView.reload();
         });
 
         btnRetry.setOnClickListener(v -> {
@@ -136,8 +143,9 @@ public class MainActivity extends AppCompatActivity {
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        ws.setSaveFormData(false);
+        ws.setSavePassword(false);
 
-        // Identificador del App para que el servidor exija inicio de sesion obligatorio
         try {
             String defUa = ws.getUserAgentString();
             if (defUa != null && !defUa.contains("TeamHDStreamApp")) {
@@ -152,15 +160,16 @@ public class MainActivity extends AppCompatActivity {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
 
-        CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            cm.setAcceptThirdPartyCookies(webView, true);
-        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                cm.setAcceptThirdPartyCookies(webView, true);
+            }
+        } catch (Throwable ignored) {}
 
         webView.setBackgroundColor(getResources().getColor(R.color.bg_dark));
         webView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        // NO forzar LAYER_TYPE_HARDWARE en Android 4.4 / 5.x (evita cierres inesperados en GPUs antiguas)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         }
@@ -202,23 +211,29 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                errorView.setVisibility(View.GONE);
-                swipeRefresh.setEnabled(url == null || !url.contains("/watch/"));
+                try {
+                    errorView.setVisibility(View.GONE);
+                    swipeRefresh.setEnabled(url == null || !url.contains("/watch/"));
+                } catch (Throwable ignored) {}
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                swipeRefresh.setRefreshing(false);
-                progressBar.setVisibility(View.GONE);
-                hideSplash();
-                flushCookies();
+                try {
+                    swipeRefresh.setRefreshing(false);
+                    progressBar.setVisibility(View.GONE);
+                    hideSplash();
+                    flushCookies();
+                    // En Android 4.4 y 5.x desactivar efectos pesados (blur/sombras/intro) para evitar cierre por falta de RAM
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        injectLegacyLiteMode(view);
+                    }
+                } catch (Throwable ignored) {}
             }
 
             @SuppressLint("WebViewClientOnReceivedSslError")
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                // En Android 4.4 y 5.0 los certificados raiz antiguos rechazan Cloudflare/Let's Encrypt y dejan la pantalla negra.
-                // Permitimos continuar SOLO si el host coincide con nuestro servidor configurado.
                 try {
                     String errUrl = error != null ? error.getUrl() : "";
                     Uri u = Uri.parse(errUrl);
@@ -250,30 +265,34 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                if (newProgress < 100) {
-                    progressBar.setVisibility(View.VISIBLE);
-                    progressBar.setProgress(newProgress);
-                } else {
-                    progressBar.setVisibility(View.GONE);
-                }
+                try {
+                    if (newProgress < 100) {
+                        progressBar.setVisibility(View.VISIBLE);
+                        progressBar.setProgress(newProgress);
+                    } else {
+                        progressBar.setVisibility(View.GONE);
+                    }
+                } catch (Throwable ignored) {}
             }
 
             @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
-                if (customView != null) {
-                    callback.onCustomViewHidden();
-                    return;
-                }
-                customView = view;
-                customViewCallback = callback;
-                fullscreenContainer.addView(customView, new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT));
-                fullscreenContainer.setVisibility(View.VISIBLE);
-                swipeRefresh.setVisibility(View.GONE);
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                enterImmersiveMode();
+                try {
+                    if (customView != null) {
+                        callback.onCustomViewHidden();
+                        return;
+                    }
+                    customView = view;
+                    customViewCallback = callback;
+                    fullscreenContainer.addView(customView, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+                    fullscreenContainer.setVisibility(View.VISIBLE);
+                    swipeRefresh.setVisibility(View.GONE);
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    enterImmersiveMode();
+                } catch (Throwable ignored) {}
             }
 
             @Override
@@ -325,16 +344,53 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // ================= AUTO-ACTUALIZACION OTA DESDE ADMIN =================
+    private void injectLegacyLiteMode(WebView view) {
+        try {
+            String js = "(function(){"
+                    + "var s=document.getElementById('intro-splash');if(s){s.remove();document.documentElement.style.overflow='';}"
+                    + "var st=document.createElement('style');"
+                    + "st.innerHTML='*{animation:none!important;transition:none!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}.auth-glow,.acct-hero-glow,.vmega-glow,.intro-bg-orb{display:none!important;}';"
+                    + "document.head.appendChild(st);"
+                    + "})();";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                view.evaluateJavascript(js, null);
+            } else {
+                view.loadUrl("javascript:" + js);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // ================= AUTO-ACTUALIZACION OTA DESDE ADMIN (CON SOPORTE SSL ANDROID 4.4 / 5.0) =================
+    private HttpURLConnection openCompatibleConnection(String urlStr, int connectMs, int readMs) throws Exception {
+        URL url = new URL(urlStr);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
+        conn.setRequestProperty("User-Agent", "TeamHDStreamApp/" + BuildConfig.VERSION_NAME);
+
+        // En Android 4.4 y 5.x los certificados raiz antiguos fallan con Cloudflare/Let's Encrypt
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.LOLLIPOP_MR1 && conn instanceof HttpsURLConnection) {
+            try {
+                TrustManager[] trustAll = new TrustManager[]{
+                        new X509TrustManager() {
+                            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                            public void checkClientTrusted(X509Certificate[] c, String a) {}
+                            public void checkServerTrusted(X509Certificate[] c, String a) {}
+                        }
+                };
+                SSLContext sc = SSLContext.getInstance("TLS");
+                sc.init(null, trustAll, new SecureRandom());
+                ((HttpsURLConnection) conn).setSSLSocketFactory(sc.getSocketFactory());
+            } catch (Throwable ignored) {}
+        }
+        return conn;
+    }
+
     private void checkAppUpdateOta() {
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(baseUrl + "/api/app/version");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(8000);
-                conn.setRequestProperty("User-Agent", "TeamHDStreamApp/" + BuildConfig.VERSION_NAME);
+                conn = openCompatibleConnection(baseUrl + "/api/app/version", 8000, 8000);
                 if (conn.getResponseCode() != 200) return;
 
                 BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -391,10 +447,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(apkUrl);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
+                conn = openCompatibleConnection(apkUrl, 15000, 30000);
                 conn.connect();
 
                 int total = conn.getContentLength();
@@ -466,49 +519,57 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitCustomFullscreen() {
-        if (customView == null) return;
-        fullscreenContainer.removeView(customView);
-        fullscreenContainer.setVisibility(View.GONE);
-        customView = null;
-        if (customViewCallback != null) {
-            customViewCallback.onCustomViewHidden();
-            customViewCallback = null;
-        }
-        swipeRefresh.setVisibility(View.VISIBLE);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        exitImmersiveMode();
+        try {
+            if (customView == null) return;
+            fullscreenContainer.removeView(customView);
+            fullscreenContainer.setVisibility(View.GONE);
+            customView = null;
+            if (customViewCallback != null) {
+                customViewCallback.onCustomViewHidden();
+                customViewCallback = null;
+            }
+            swipeRefresh.setVisibility(View.VISIBLE);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            exitImmersiveMode();
+        } catch (Throwable ignored) {}
     }
 
     private void enterImmersiveMode() {
-        View decor = getWindow().getDecorView();
-        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_FULLSCREEN;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-        }
-        decor.setSystemUiVisibility(flags);
+        try {
+            View decor = getWindow().getDecorView();
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            }
+            decor.setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {}
     }
 
     private void exitImmersiveMode() {
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        try {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        } catch (Throwable ignored) {}
     }
 
     private void hideSplash() {
         if (!firstLoadDone) {
             firstLoadDone = true;
-            splashView.setVisibility(View.GONE);
+            if (splashView != null) splashView.setVisibility(View.GONE);
         }
     }
 
     private void showErrorState() {
-        swipeRefresh.setRefreshing(false);
-        progressBar.setVisibility(View.GONE);
-        hideSplash();
-        errorView.setVisibility(View.VISIBLE);
+        try {
+            swipeRefresh.setRefreshing(false);
+            progressBar.setVisibility(View.GONE);
+            hideSplash();
+            errorView.setVisibility(View.VISIBLE);
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -531,7 +592,7 @@ public class MainActivity extends AppCompatActivity {
             exitCustomFullscreen();
             return;
         }
-        if (webView.canGoBack()) {
+        if (webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
         }
@@ -547,19 +608,19 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        webView.onResume();
+        if (webView != null) webView.onResume();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        webView.onPause();
+        if (webView != null) webView.onPause();
         flushCookies();
     }
 
