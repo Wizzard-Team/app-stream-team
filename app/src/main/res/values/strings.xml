@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">TEAMHD-STREAM</string>
     <!-- Cambia esta URL cuando pases de pruebas a produccion -->
-    <string name="app_url">https://pruebas.teamhd.net</string>
+    <string name="app_url">https://stream.teamhd.net</string>
     <string name="error_title">Sin conexion con el servidor</string>
     <string name="error_desc">Verifica tu conexion a internet e intenta nuevamente.</string>
     <string name="btn_retry">Reintentar</string>

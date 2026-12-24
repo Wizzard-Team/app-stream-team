@@ -13,7 +13,7 @@ Aplicacion oficial ligera para **TEAMHD-STREAM** compatible desde **Android 5.0 
 ## Cambiar URL del servidor
 Edita `app/src/main/res/values/strings.xml`:
 ```xml
-<string name="app_url">https://pruebas.teamhd.net</string>
+<string name="app_url">https://stream.teamhd.net</string>
 ```
 
 ## Como generar el APK (2 opciones)
