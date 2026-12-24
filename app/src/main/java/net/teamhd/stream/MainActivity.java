@@ -1,7 +1,9 @@
 package net.teamhd.stream;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -10,9 +12,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.CookieSyncManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -29,7 +34,18 @@ import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -50,6 +66,7 @@ public class MainActivity extends AppCompatActivity {
     private String baseHost;
     private boolean firstLoadDone = false;
     private long lastBackPressMs = 0L;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -57,7 +74,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        baseUrl = getString(R.string.app_url);
+        baseUrl = getString(R.string.app_url).replaceAll("/+$", "");
         Uri parsed = Uri.parse(baseUrl);
         baseHost = parsed.getHost() != null ? parsed.getHost() : "";
 
@@ -86,6 +103,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         configureWebView();
+        checkAppUpdateOta();
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
@@ -97,11 +115,16 @@ public class MainActivity extends AppCompatActivity {
 
     @SuppressLint("SetJavaScriptEnabled")
     private void configureWebView() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                CookieSyncManager.createInstance(this);
+            }
+        } catch (Throwable ignored) {}
+
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
-        ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setAllowFileAccess(true);
         ws.setAllowContentAccess(true);
         ws.setUseWideViewPort(true);
@@ -111,11 +134,21 @@ public class MainActivity extends AppCompatActivity {
         ws.setDisplayZoomControls(false);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
+        // Identificador del App para que el servidor exija inicio de sesion obligatorio
+        try {
+            String defUa = ws.getUserAgentString();
+            if (defUa != null && !defUa.contains("TeamHDStreamApp")) {
+                ws.setUserAgentString(defUa + " TeamHDStreamApp/" + BuildConfig.VERSION_NAME);
+            }
+        } catch (Throwable ignored) {}
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            ws.setMediaPlaybackRequiresUserGesture(false);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
 
-        // Mantener sesion de 30 dias y cookies entre reinicios (API 21+)
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -124,13 +157,18 @@ public class MainActivity extends AppCompatActivity {
 
         webView.setBackgroundColor(getResources().getColor(R.color.bg_dark));
         webView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // NO forzar LAYER_TYPE_HARDWARE en Android 4.4 / 5.x (evita cierres inesperados en GPUs antiguas)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
 
-        // Desactivar SwipeRefresh cuando se esta en el reproductor /watch/ para no interferir con gestos
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleUrl(request.getUrl());
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    return handleUrl(request.getUrl());
+                }
+                return false;
             }
 
             @SuppressWarnings("deprecation")
@@ -162,11 +200,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 errorView.setVisibility(View.GONE);
-                if (url != null && url.contains("/watch/")) {
-                    swipeRefresh.setEnabled(false);
-                } else {
-                    swipeRefresh.setEnabled(true);
-                }
+                swipeRefresh.setEnabled(url == null || !url.contains("/watch/"));
             }
 
             @Override
@@ -174,9 +208,7 @@ public class MainActivity extends AppCompatActivity {
                 swipeRefresh.setRefreshing(false);
                 progressBar.setVisibility(View.GONE);
                 hideSplash();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    CookieManager.getInstance().flush();
-                }
+                flushCookies();
             }
 
             @Override
@@ -231,6 +263,9 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                    return false;
+                }
                 if (MainActivity.this.filePathCallback != null) {
                     MainActivity.this.filePathCallback.onReceiveValue(null);
                 }
@@ -246,7 +281,6 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Soporte de descargas directas VIP con cookies de sesion
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
             try {
                 DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
@@ -271,6 +305,146 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    // ================= AUTO-ACTUALIZACION OTA DESDE ADMIN =================
+    private void checkAppUpdateOta() {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(baseUrl + "/api/app/version");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("User-Agent", "TeamHDStreamApp/" + BuildConfig.VERSION_NAME);
+                if (conn.getResponseCode() != 200) return;
+
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+
+                JSONObject json = new JSONObject(sb.toString());
+                int remoteCode = json.optInt("version_code", 0);
+                String remoteName = json.optString("version_name", "");
+                String apkUrl = json.optString("apk_url", "");
+                String notes = json.optString("notes", "");
+                boolean force = json.optBoolean("force", false);
+
+                if (remoteCode > BuildConfig.VERSION_CODE && !apkUrl.isEmpty()) {
+                    mainHandler.post(() -> showUpdateDialog(remoteName, notes, apkUrl, force));
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(String versionName, String notes, String apkUrl, boolean force) {
+        if (isFinishing()) return;
+        String msg = "Hay una nueva version disponible (v" + versionName + ").";
+        if (notes != null && !notes.trim().isEmpty()) {
+            msg += "\n\nNovedades:\n" + notes.trim();
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Actualizacion disponible")
+                .setMessage(msg)
+                .setCancelable(!force)
+                .setPositiveButton("Actualizar ahora", (d, w) -> downloadAndInstallApk(apkUrl, versionName));
+        if (!force) {
+            b.setNegativeButton("Mas tarde", null);
+        }
+        b.show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void downloadAndInstallApk(String apkUrl, String versionName) {
+        ProgressDialog pd = new ProgressDialog(this);
+        pd.setTitle("Descargando v" + versionName);
+        pd.setMessage("Por favor espera...");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setIndeterminate(false);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(apkUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.connect();
+
+                int total = conn.getContentLength();
+                File outDir = getExternalFilesDir(null);
+                if (outDir == null) outDir = getCacheDir();
+                File apkFile = new File(outDir, "teamhd-update.apk");
+                if (apkFile.exists()) apkFile.delete();
+
+                InputStream in = conn.getInputStream();
+                FileOutputStream out = new FileOutputStream(apkFile);
+                byte[] buf = new byte[8192];
+                int len;
+                long downloaded = 0;
+                while ((len = in.read(buf)) > 0) {
+                    out.write(buf, 0, len);
+                    downloaded += len;
+                    if (total > 0) {
+                        int pct = (int) ((downloaded * 100) / total);
+                        mainHandler.post(() -> pd.setProgress(pct));
+                    }
+                }
+                out.flush();
+                out.close();
+                in.close();
+
+                mainHandler.post(() -> {
+                    pd.dismiss();
+                    installApkFile(apkFile);
+                });
+            } catch (Throwable e) {
+                mainHandler.post(() -> {
+                    pd.dismiss();
+                    Toast.makeText(this, "Error al descargar actualizacion. Abriendo navegador...", Toast.LENGTH_LONG).show();
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)));
+                    } catch (Exception ignored) {}
+                });
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void installApkFile(File apkFile) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+                intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else {
+                intent.setDataAndType(Uri.fromFile(apkFile), "application/vnd.android.package-archive");
+            }
+            startActivity(intent);
+        } catch (Throwable e) {
+            Toast.makeText(this, "No se pudo abrir el instalador de Android.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void flushCookies() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                CookieManager.getInstance().flush();
+            } else {
+                CookieSyncManager.getInstance().sync();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void exitCustomFullscreen() {
         if (customView == null) return;
         fullscreenContainer.removeView(customView);
@@ -288,19 +462,19 @@ public class MainActivity extends AppCompatActivity {
 
     private void enterImmersiveMode() {
         View decor = getWindow().getDecorView();
-        decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-        );
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        }
+        decor.setSystemUiVisibility(flags);
     }
 
     private void exitImmersiveMode() {
-        View decor = getWindow().getDecorView();
-        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
     }
 
     private void hideSplash() {
@@ -320,7 +494,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         if (requestCode == FILE_CHOOSER_REQ && filePathCallback != null) {
-            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            Uri[] results = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            }
             filePathCallback.onReceiveValue(results);
             filePathCallback = null;
             return;
@@ -363,9 +540,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         webView.onPause();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            CookieManager.getInstance().flush();
-        }
+        flushCookies();
     }
 
     @Override

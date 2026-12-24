@@ -17,7 +17,6 @@
             android:background="@color/bg_dark" />
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-    <!-- Barra de progreso superior delgada -->
     <ProgressBar
         android:id="@+id/progress_bar"
         style="?android:attr/progressBarStyleHorizontal"
@@ -25,10 +24,8 @@
         android:layout_height="3dp"
         android:layout_gravity="top"
         android:max="100"
-        android:progressTint="@color/accent"
         android:visibility="gone" />
 
-    <!-- Pantalla de carga inicial (Splash) -->
     <LinearLayout
         android:id="@+id/splash_view"
         android:layout_width="match_parent"
@@ -48,7 +45,6 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:letterSpacing="0.06"
             android:text="@string/app_name"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
@@ -57,11 +53,9 @@
         <ProgressBar
             android:layout_width="28dp"
             android:layout_height="28dp"
-            android:layout_marginTop="18dp"
-            android:indeterminateTint="@color/accent" />
+            android:layout_marginTop="18dp" />
     </LinearLayout>
 
-    <!-- Vista de error / sin conexion -->
     <LinearLayout
         android:id="@+id/error_view"
         android:layout_width="match_parent"
@@ -94,14 +88,13 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:backgroundTint="@color/accent"
+            android:background="@color/accent"
             android:paddingLeft="28dp"
             android:paddingRight="28dp"
             android:text="@string/btn_retry"
             android:textColor="#FFFFFF" />
     </LinearLayout>
 
-    <!-- Contenedor dedicado para video en pantalla completa -->
     <FrameLayout
         android:id="@+id/fullscreen_container"
         android:layout_width="match_parent"
