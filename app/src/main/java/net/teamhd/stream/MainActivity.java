@@ -16,7 +16,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
+import android.net.http.SslError;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.CookieSyncManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -110,6 +112,7 @@ public class MainActivity extends AppCompatActivity {
             hideSplash();
         } else {
             webView.loadUrl(baseUrl);
+            mainHandler.postDelayed(this::hideSplash, 10000);
         }
     }
 
@@ -209,6 +212,23 @@ public class MainActivity extends AppCompatActivity {
                 progressBar.setVisibility(View.GONE);
                 hideSplash();
                 flushCookies();
+            }
+
+            @SuppressLint("WebViewClientOnReceivedSslError")
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                // En Android 4.4 y 5.0 los certificados raiz antiguos rechazan Cloudflare/Let's Encrypt y dejan la pantalla negra.
+                // Permitimos continuar SOLO si el host coincide con nuestro servidor configurado.
+                try {
+                    String errUrl = error != null ? error.getUrl() : "";
+                    Uri u = Uri.parse(errUrl);
+                    String host = u.getHost() != null ? u.getHost() : "";
+                    if (!baseHost.isEmpty() && (host.equalsIgnoreCase(baseHost) || host.endsWith("." + baseHost))) {
+                        handler.proceed();
+                        return;
+                    }
+                } catch (Throwable ignored) {}
+                handler.cancel();
             }
 
             @Override
